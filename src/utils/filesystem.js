@@ -367,9 +367,12 @@ class Filesystem {
           if (!child) {
             child = child_i;
           } else {
-            let minor = child["maj:min"].split(":")[1];
-            let minor_i = child_i["maj:min"].split(":")[1];
-            if (minor_i > minor) {
+            // compare the partition number at the end of the path, minors are
+            // not in partition order when dynamically allocated (ie: nvme, dm)
+            if (
+              child_i.path.localeCompare(child.path, "en", { numeric: true }) >
+              0
+            ) {
               child = child_i;
             }
           }
