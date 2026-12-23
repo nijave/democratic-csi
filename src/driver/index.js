@@ -2254,6 +2254,14 @@ class CsiBaseDriver {
               if (await filesystem.isBlockDevice(device)) {
                 // format
                 result = await filesystem.deviceIsFormatted(device);
+                // udev data can be briefly empty (ie: growpart above triggers a
+                // partition re-read), only the device itself can be trusted
+                if (!result && !(await filesystem.deviceIsBlank(device))) {
+                  driver.ctx.logger.warn(
+                    `device ${device} was detected as unformatted but contains a filesystem, skipping format`
+                  );
+                  result = true;
+                }
                 if (!result) {
                   let formatOptions = [
                     ..._.get(

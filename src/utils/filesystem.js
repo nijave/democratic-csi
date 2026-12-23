@@ -3,6 +3,9 @@ const fs = require("fs");
 const GeneralUtils = require("./general");
 const path = require("path");
 
+// size of the leading region which must be all zeros before a device is formatted
+const BLANK_CHECK_BYTES = 1024 * 1024;
+
 const DEFAULT_TIMEOUT = process.env.FILESYSTEM_DEFAULT_TIMEOUT || 30000;
 
 /**
@@ -425,6 +428,8 @@ class Filesystem {
     let args = [device];
     let result;
 
+    await filesystem.assertDeviceIsBlank(device);
+
     try {
       result = await filesystem.exec("sfdisk", args, {
         stdin: `label: ${label}\n`,
@@ -477,6 +482,8 @@ class Filesystem {
       // ignoring for now, appears windows 10+ use 16MB always
       //msr_partition_size = "128M";
     }
+
+    await filesystem.assertDeviceIsBlank(device);
 
     try {
       result = await filesystem.exec("sfdisk", args, {
@@ -606,6 +613,100 @@ class Filesystem {
   }
 
   /**
+   * Read the device itself (never udev data) to decide if it may be formatted.
+   *
+   * No single tool is enough: when the device cannot be read `blkid -p` exits 2
+   * just like it does for a blank device, and `wipefs` exits 0 with no output.
+   * `cmp` does report read errors, and also catches data without a signature
+   * (ie: a damaged superblock).
+   *
+   * @param {*} device
+   * @returns true if blank, false if a filesystem (or similar) is present
+   * @throws if neither can be confirmed
+   */
+  async deviceIsBlank(device) {
+    const filesystem = this;
+    const refuse = (reason, err) => {
+      let detail = err
+        ? ` (code: ${err.code}, output: ${`${err.stderr || ""}${
+            err.stdout || ""
+          }`.trim()})`
+        : "";
+      throw new Error(
+        `cannot confirm device ${device} is blank, refusing to format: ${reason}${detail}`
+      );
+    };
+    let result;
+
+    // a blank partition exits 0 with only DEVNAME and PART_ENTRY_* properties
+    try {
+      result = await filesystem.getDeviceFilesystemInfo(device);
+    } catch (err) {
+      if (err.code !== 2) {
+        refuse("blkid probe failed", err);
+      }
+      result = { devname: device };
+    }
+
+    if (result.type) {
+      return false;
+    }
+
+    if (!result.devname) {
+      refuse("unexpected blkid output");
+    }
+
+    const unexpected = Object.keys(result).filter(
+      (key) => key != "devname" && !key.startsWith("part_entry_")
+    );
+    if (unexpected.length > 0) {
+      refuse(`blkid found ${unexpected.join(", ")}`);
+    }
+
+    // finds signatures blkid does not report (ie: only the backup gpt is left)
+    try {
+      result = await filesystem.exec("wipefs", ["--no-act", device]);
+    } catch (err) {
+      refuse("wipefs probe failed", err);
+    }
+    if (result.stdout.trim()) {
+      refuse(`wipefs found signatures: ${result.stdout.trim()}`);
+    }
+
+    try {
+      await filesystem.exec("cmp", [
+        "-n",
+        `${BLANK_CHECK_BYTES}`,
+        device,
+        "/dev/zero",
+      ]);
+    } catch (err) {
+      refuse(
+        err.code === 1
+          ? `first ${BLANK_CHECK_BYTES} bytes are not all zeros`
+          : "failed to read device",
+        err
+      );
+    }
+
+    return true;
+  }
+
+  /**
+   * must be invoked before any command which destroys existing data
+   *
+   * @param {*} device
+   */
+  async assertDeviceIsBlank(device) {
+    const filesystem = this;
+    if (!(await filesystem.deviceIsBlank(device))) {
+      throw new Error(
+        `device ${device} already contains data, refusing to format`
+      );
+    }
+  }
+
+  /**
    * mkfs.<fstype> [<options>] device
    *
    * @param {*} device
@@ -623,6 +724,8 @@ class Filesystem {
     }
     args.push(device);
     let result;
+
+    await filesystem.assertDeviceIsBlank(device);
 
     try {
       result = await filesystem.exec("mkfs." + fstype, args);
