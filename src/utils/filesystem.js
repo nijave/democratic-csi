@@ -979,6 +979,17 @@ class Filesystem {
         stderr = stderr + data;
       });
 
+      // ie: ENOENT when the command is not installed, without a listener this
+      // is an uncaught exception
+      child.on("error", function (err) {
+        console.log(
+          "failed to execute filesystem command: %s, error: %s",
+          [command].concat(args).join(" "),
+          err.message
+        );
+        reject({ code: err.code, stdout, stderr: err.message, timeout: false });
+      });
+
       child.on("close", function (code) {
         const result = { code, stdout, stderr, timeout: false };
 
